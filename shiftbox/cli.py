@@ -17,10 +17,14 @@ from typing import Any, Dict, List
 from .practice import (
     DERIVED_EXPECTED,
     LITERAL_ANCHORS,
+    PRACTICE_KEYS,
     all_practice_runs,
+    engagement_locations,
+    max_gear_divergence,
     run_named,
 )
 from .persistence import save_game, load_game, replay_saved_script
+from .script import ShiftEvent, StepInput, UP
 from . import __version__
 
 
@@ -129,6 +133,21 @@ def cmd_verify(args) -> int:
     check("断扭双按：第二次点按被合并",
           any(e.kind == "request_coalesced" for e in dbl.events))
 
+    pr = runs["pause_resume"].engine
+    check("暂停恢复：重发边沿被忽略且不多升挡",
+          pr.gear == 3 and len(pr.resent_events()) == 1
+          and all(p.input_id != "resume-up" or p.clutch_generation != 2
+                  for p in pr.pulses),
+          f"gear={pr.gear} resent={len(pr.resent_events())}")
+    check("暂停恢复：真实第二次按压才升入三挡并绑定",
+          pr.gear_bound_input_id == "resume-up-next"
+          and [(p.gear, p.input_id) for p in pr.pulses] == [
+              (2, "resume-up"), (3, "resume-up-next")],
+          str([(p.gear, p.input_id) for p in pr.pulses]))
+    check("暂停恢复：重发不产生新离合代次",
+          [p.clutch_generation for p in pr.pulses] == [1, 2],
+          str([p.clutch_generation for p in pr.pulses]))
+
     l20 = runs["locked_rpm_20"].engine
     check("锁速20 二挡接合转速=4456.3384",
           abs(l20.pulses[0].reengage_rpm - LITERAL_ANCHORS["locked_20_gear2_rpm"]) < 1e-3,
@@ -175,6 +194,65 @@ def cmd_replay_save(args) -> int:
     return 0 if ok else 1
 
 
+def cmd_track_gear_map(args) -> int:
+    """沿赛道逐拍核查实际啮合挡位，并用同一输入对照重发轨迹的最大分歧。"""
+    from .engine import ShiftboxEngine
+    from .practice import prepare_named
+
+    cfg, script = prepare_named(args.scenario)
+    engine = ShiftboxEngine(cfg)
+    engine.run_script(script)
+
+    print(f"=== 赛道啮合图：{args.scenario}（{engine.scenario.title}）===")
+    print(f"最终 tick={engine.tick} 实际挡位={engine.gear} "
+          f"绑定={engine.gear_bound_input_id} 离合代次={engine.clutch_generation} "
+          f"忽略重发={engine.resent_edge_count} 次")
+    print("实际啮合挡位序列:", engine.gear_sequence())
+    print("沿赛道的每次实际啮合：")
+    for loc in engagement_locations(engine):
+        step = loc["gear"] - loc["from_gear"]
+        flag = "OK" if abs(step) == 1 else "违反一次接合只跨一挡"
+        print(f"  t={loc['tick']:4d} x={loc['x_m']:7.2f}m "
+              f"{loc['from_gear']}->{loc['gear']} 挡 "
+              f"代次={loc['clutch_generation']} 输入={loc['input_id']} [{flag}]")
+
+    # 同一条驾驶输入：用全新同场景引擎完整重放存档中的原始脚本，
+    # 逐拍对照实际啮合挡位（重放路径会再次遇到同一拨片边沿 id）。
+    replay = engine.clone_for_replay()
+    replay.run_script(engine.script)
+    divergence = max_gear_divergence(engine, replay)
+    print("同输入重放对照：实际啮合挡位最大分歧 =",
+          f"{divergence['max_abs_diff']} 挡 @ t={divergence['tick']} "
+          f"x={divergence['x_m']}m（基准 {divergence['gear_a']} vs "
+          f"重放 {divergence['gear_b']}）")
+
+    # 暂停恢复路径：在终点局面存档恢复，重发“当前挡位实际绑定的那条已消费
+    # 边沿”。它必须被识别为重发并忽略，恢复后挡位与基准完全一致。
+    import tempfile
+    from pathlib import Path
+    bound_id = engine.gear_bound_input_id
+    with tempfile.TemporaryDirectory() as td:
+        save_path = Path(td) / "pause.json"
+        save_game(save_path, engine)
+        restored = load_game(save_path).engine
+    if bound_id is not None:
+        restored.step(StepInput(throttle=0.0, shifts=[
+            ShiftEvent(UP, event_id=bound_id, source="replay")]))
+        for _ in range(18):
+            restored.step_once()
+    resume_divergence = max_gear_divergence(engine, restored)
+    print("暂停恢复重发对照：重发绑定边沿", bound_id,
+          f"-> 实际啮合挡位最大分歧 {resume_divergence['max_abs_diff']} 挡"
+          f"（基准 {engine.gear} 挡 vs 恢复后 {restored.gear} 挡），"
+          f"忽略重发 {restored.resent_edge_count} 次")
+
+    if divergence["max_abs_diff"] != 0 or resume_divergence["max_abs_diff"] != 0:
+        print("重放/恢复引入了额外换挡，重发边沿去重失效。", file=sys.stderr)
+        return 1
+    print("两条路径逐拍挡位一致：重发边沿未造成多升挡。")
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="shiftbox",
@@ -183,13 +261,18 @@ def build_parser() -> argparse.ArgumentParser:
 
     p_practice = sub.add_parser("practice", help="运行练习场景脚本")
     p_practice.add_argument("--scenario", default="all",
-                            choices=["all", "canonical", "lift_burst", "double_tap",
-                                     "locked_rpm_15", "locked_rpm_20", "protection_22"])
+                            choices=["all", *PRACTICE_KEYS])
     p_practice.add_argument("--json", action="store_true", help="输出 JSON 摘要")
     p_practice.set_defaults(func=cmd_practice)
 
     p_verify = sub.add_parser("verify", help="运行关键不变量自检")
     p_verify.set_defaults(func=cmd_verify)
+
+    p_map = sub.add_parser("track-gear-map",
+                           help="沿赛道核查实际啮合挡位与重放最大分歧")
+    p_map.add_argument("--scenario", default="pause_resume",
+                       choices=list(PRACTICE_KEYS))
+    p_map.set_defaults(func=cmd_track_gear_map)
 
     p_save = sub.add_parser("save-sample", help="把松油连点场景存为 JSON 存档")
     p_save.add_argument("path")

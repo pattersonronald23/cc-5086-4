@@ -81,6 +81,7 @@
             <option value="canonical">标准练习：干净三升挡</option>
             <option value="lift_burst">同一步松油 + 连点三升</option>
             <option value="double_tap">边界：断扭中连按两次</option>
+            <option value="pause_resume">暂停恢复：踏板抖动 + 边沿重发</option>
             <option value="locked_rpm_20">锁速 20 m/s 回推转速</option>
             <option value="locked_rpm_15">锁速 15 m/s 回推转速</option>
             <option value="protection_22">离合保护：22 m/s 降一挡撤销</option>
@@ -96,6 +97,8 @@
           <li><span>活动换挡</span><b id="led-active">无</b></li>
           <li><span>排队请求（分离期保存一个）</span><b id="led-queued">无</b></li>
           <li><span>窗口内合并点按</span><b id="led-coalesced">0 次</b></li>
+          <li><span>离合代次（换挡身份）</span><b id="led-generation">第 0 代</b></li>
+          <li><span>已忽略的边沿重发</span><b id="led-resent">0 次</b></li>
           <li><span>离合倒计时</span><b id="led-timer">—</b></li>
           <li class="bind-row"><span>当前挡位绑定输入</span><b id="led-bound">起步一挡（无换挡输入）</b></li>
         </ul>

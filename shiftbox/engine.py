@@ -68,6 +68,9 @@ class ShiftRequest:
     cancel_reason: Optional[str] = None
     engaged_tick: Optional[int] = None
     predicted_rpm: Optional[float] = None
+    # 受理该请求时所处的离合代次：同一周期内的活动/排队请求共享代次，
+    # 新合法换挡开启下一代次；重发边沿不会产生新代次。
+    clutch_generation: int = 0
 
     def to_dict(self) -> dict:
         return asdict(self)
@@ -105,6 +108,7 @@ class TractionPulse:
     total_ratio: float
     wheel_torque_nm: float
     wheel_force_n: float
+    clutch_generation: int = 0
 
     def to_dict(self) -> dict:
         return asdict(self)
@@ -158,6 +162,10 @@ class ShiftboxEngine:
         self.request_seq: int = 0
         self.pulse_seq: int = 0
         self.event_seq: int = 0
+        # 离合代次：每开启一个新的断扭周期 +1，绑定到该周期受理的请求；
+        # 与拨片边沿序号（input_log）一起区分重送与下一次合法换挡。
+        self.clutch_generation: int = 0
+        self.resent_edge_count: int = 0
 
         self.input_log = InputLog()
         self.script: List[StepInput] = []
@@ -232,7 +240,22 @@ class ShiftboxEngine:
         self._update_clutch_cycle()
 
         for raw_event in recorded.shifts:
-            event = self.input_log.register(raw_event)
+            event, duplicate = self.input_log.register(raw_event)
+            if duplicate:
+                # 同一拨片边沿的重发（暂停恢复重放 / 网络重送 / 同步抖动帧）：
+                # 该输入此前已受理并绑定过请求，绝不能再开启下一次换挡，
+                # 否则会在恢复点多升一挡并把实际挡位错绑到重送边沿。
+                self.resent_edge_count += 1
+                self._emit(
+                    "input_edge_resent",
+                    f"拨片边沿 {event.event_id} 为重发（{event.source}），"
+                    f"该输入已受理过，本次忽略，不产生新换挡请求",
+                    {"input_id": event.event_id, "direction": event.direction,
+                     "source": event.source, "tick": self.tick,
+                     "resent_count": self.resent_edge_count,
+                     "clutch_generation": self.clutch_generation},
+                )
+                continue
             self._handle_shift(event)
 
         wheel_force = self._integrate()
@@ -310,6 +333,7 @@ class ShiftboxEngine:
             target_gear=target,
             created_tick=self.tick,
             status=REQ_QUEUED,
+            clutch_generation=self.clutch_generation,
         )
         if target not in GEARS:
             req.status = REQ_CANCELLED
@@ -375,13 +399,17 @@ class ShiftboxEngine:
         self.active = req
         self.phase = SHIFTING
         self.shift_ticks_left = self.cfg.shift_ticks
+        # 每开启一个新的断扭周期就进入下一离合代次，并把代次绑定到请求
+        self.clutch_generation += 1
+        req.clutch_generation = self.clutch_generation
         self._emit("shift_started",
                    f"开始换挡 {req.from_gear}→{req.target_gear}（输入 {req.input_id}），"
                    f"离合分离 {self.cfg.shift_ticks} 步，预测接合 {pred:.0f} rpm",
                    {"input_id": req.input_id, "request_id": req.request_id,
                     "from_gear": req.from_gear, "target_gear": req.target_gear,
                     "shift_ticks": self.cfg.shift_ticks,
-                    "predicted_rpm": pred, "tick": self.tick})
+                    "predicted_rpm": pred, "tick": self.tick,
+                    "clutch_generation": req.clutch_generation})
 
     def _update_clutch_cycle(self) -> None:
         if self.phase != SHIFTING or self.active is None:
@@ -509,6 +537,7 @@ class ShiftboxEngine:
             total_ratio=total_ratio,
             wheel_torque_nm=wheel_torque,
             wheel_force_n=force,
+            clutch_generation=req.clutch_generation,
         )
         self.pulses.append(pulse)
         self._emit(
@@ -521,7 +550,7 @@ class ShiftboxEngine:
              "input_id": req.input_id, "request_id": req.request_id,
              "reengage_rpm": predicted_rpm, "speed_mps": self.v_mps,
              "pulse_seq": self.pulse_seq, "wheel_force_n": force,
-             "tick": self.tick},
+             "clutch_generation": req.clutch_generation, "tick": self.tick},
         )
 
     # ------------------------------------------------------------------ #
@@ -601,6 +630,10 @@ class ShiftboxEngine:
         return [e for e in self.events if e.kind.startswith("request_revoked")
                 or e.kind == "shift_revoked_protection"]
 
+    def resent_events(self) -> List[EngineEvent]:
+        """被识别并忽略的拨片边沿重发事件。"""
+        return [e for e in self.events if e.kind == "input_edge_resent"]
+
     def max_rpm(self) -> float:
         return max((t.rpm for t in self.telemetry), default=self.rpm)
 
@@ -642,6 +675,8 @@ class ShiftboxEngine:
             "queued": self.queued.to_dict() if self.queued else None,
             "queued_extra_presses": self.queued_extra_presses,
             "gear_bound_input_id": self.gear_bound_input_id,
+            "clutch_generation": self.clutch_generation,
+            "resent_edge_count": self.resent_edge_count,
             "request_seq": self.request_seq,
             "pulse_seq": self.pulse_seq,
             "event_seq": self.event_seq,
@@ -694,6 +729,8 @@ class ShiftboxEngine:
         engine.queued = ShiftRequest.from_dict(data["queued"]) if data.get("queued") else None
         engine.queued_extra_presses = int(data.get("queued_extra_presses", 0))
         engine.gear_bound_input_id = data.get("gear_bound_input_id")
+        engine.clutch_generation = int(data.get("clutch_generation", 0))
+        engine.resent_edge_count = int(data.get("resent_edge_count", 0))
         engine.request_seq = int(data.get("request_seq", 0))
         engine.pulse_seq = int(data.get("pulse_seq", 0))
         engine.event_seq = int(data.get("event_seq", 0))

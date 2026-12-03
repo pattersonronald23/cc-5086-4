@@ -179,6 +179,7 @@ kbd {
 .kind-shift_started { color: var(--accent); }
 .kind-request_queued, .kind-request_retained { color: var(--warn); }
 .kind-request_coalesced { color: #94a3b8; }
+.kind-input_edge_resent { color: #c084fc; }
 .kind-request_revoked, .kind-shift_revoked_protection { color: var(--danger); }
 .kind-straight_finished { color: var(--ok); }
 .kind-engine_initialized { color: #7dd3fc; }

@@ -90,6 +90,8 @@
       ? s.queued.from_gear + "→" + s.queued.target_gear + "（" + s.queued.input_id + "）"
       : "无";
     $("led-coalesced").textContent = s.queued_extra_presses + " 次";
+    $("led-generation").textContent = "第 " + (s.clutch_generation || 0) + " 代";
+    $("led-resent").textContent = (s.resent_edge_count || 0) + " 次";
     $("led-timer").textContent = s.phase === "shifting"
       ? s.shift_ticks_left + " 步" : "—";
     $("led-bound").textContent = s.gear_bound_input_id

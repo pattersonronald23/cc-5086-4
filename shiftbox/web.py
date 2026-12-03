@@ -175,6 +175,8 @@ class WebSession:
             "active": _request_dict(e.active),
             "queued": _request_dict(e.queued),
             "queued_extra_presses": e.queued_extra_presses,
+            "clutch_generation": e.clutch_generation,
+            "resent_edge_count": e.resent_edge_count,
             "gear_bound_input_id": e.gear_bound_input_id,
             "gear_sequence": e.gear_sequence(),
             "max_rpm": round(e.max_rpm(), 1),
@@ -206,6 +208,7 @@ def _request_dict(req) -> Optional[Dict[str, Any]]:
         "target_gear": req.target_gear,
         "status": req.status,
         "created_tick": req.created_tick,
+        "clutch_generation": req.clutch_generation,
         "predicted_rpm": (round(req.predicted_rpm, 1)
                           if req.predicted_rpm is not None else None),
     }
@@ -281,6 +284,7 @@ def create_server(host: str = "127.0.0.1", port: int = 8765,
                             "anchors": LITERAL_ANCHORS,
                             "scenario": PRACTICE_SCENARIO.to_dict(),
                             "script_keys": ["canonical", "lift_burst", "double_tap",
+                                            "pause_resume",
                                             "locked_rpm_15", "locked_rpm_20",
                                             "protection_22"],
                         })

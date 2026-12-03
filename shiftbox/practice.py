@@ -129,6 +129,32 @@ def double_tap_interrupt_script() -> List[StepInput]:
     return b.build()
 
 
+def pause_resume_resent_script() -> List[StepInput]:
+    """暂停恢复重发场景：同一条油门轨迹上核验换挡中断与边沿重发。
+
+    第 20 步 ``resume-up`` 发起 1->2，第 38 步周期到期啮合二挡；
+    第 40 步模拟“暂停恢复时插入的一次踏板抖动”——同一步先把油门从
+    全油抖到 0 再回 1，并把已消费的 ``resume-up`` 边沿重发一次；
+    第 41 步是玩家真实的第二次按压（新边沿 ``resume-up-next``）。
+
+    重发边沿必须被忽略（不产生新请求、不开新离合代次），只有新边沿
+    才是下一次合法换挡，最终 2->3 且每次接合只跨入目标挡位。
+    """
+    b = ScriptBuilder()
+    b.hold(20, throttle=1.0, note="一挡全油接近换挡点")
+    b.shift_at(20, UP, event_id="resume-up", throttle=1.0)
+    b.hold(17, throttle=1.0, note="断扭窗口（暂停点之前）")
+    # 第 38 步：1->2 接合；第 39 步保持二挡全油
+    b.hold(2, throttle=1.0, note="二挡接合后暂停")
+    # 第 40 步：恢复瞬间的踏板抖动 + 已消费边沿重发（同一 event_id）
+    b.shift_at(40, UP, event_id="resume-up", throttle=0.0, source="replay")
+    b.steps[40].note = "暂停恢复：踏板抖动并重发 resume-up（应忽略）"
+    # 第 41 步：真实第二次按压，新身份、新离合代次
+    b.shift_at(41, UP, event_id="resume-up-next", throttle=1.0)
+    b.hold(120, throttle=1.0, note="结算 2->3 并三挡行驶")
+    return b.build()
+
+
 def locked_rpm_script() -> List[StepInput]:
     """锁速直道上的 1->2->3（第 0、30 步各一次升挡）。"""
     b = ScriptBuilder()
@@ -160,10 +186,13 @@ _SCRIPT_SPECS = {
     "canonical": (canonical_script, None, None),
     "lift_burst": (lift_burst_script, None, None),
     "double_tap": (double_tap_interrupt_script, None, None),
+    "pause_resume": (pause_resume_resent_script, None, None),
     "locked_rpm_15": (locked_rpm_script, 15.0, 1),
     "locked_rpm_20": (locked_rpm_script, 20.0, 1),
     "protection_22": (protection_script, 22.0, 2),
 }
+
+PRACTICE_KEYS = tuple(_SCRIPT_SPECS.keys())
 
 
 def prepare_named(key: str, *, speed_lock: Optional[float] = None,
@@ -192,6 +221,52 @@ def run_named(key: str, *, speed_lock: Optional[float] = None,
 
 
 def all_practice_runs() -> Dict[str, ScenarioRun]:
-    return {key: run_named(key) for key in
-            ("canonical", "lift_burst", "double_tap",
-             "locked_rpm_15", "locked_rpm_20", "protection_22")}
+    return {key: run_named(key) for key in PRACTICE_KEYS}
+
+
+def engagement_locations(engine: ShiftboxEngine) -> List[Dict[str, object]]:
+    """沿短直道列出每次实际啮合：刻度、赛道位置、跨入挡位、绑定输入、代次。
+
+    用于在赛道试车台上逐拍核查“哪一挡真正接合”，并保证一次接合只跨入
+    目标挡位（相邻挡位差恒为 1）。
+    """
+    tel_by_tick = {t.tick: t for t in engine.telemetry}
+    out: List[Dict[str, object]] = []
+    for ev in engine.engagement_log():
+        tel = tel_by_tick.get(ev.tick)
+        out.append({
+            "tick": ev.tick,
+            "x_m": round(tel.x_m, 3) if tel is not None else None,
+            "from_gear": ev.data["from_gear"],
+            "gear": ev.data["gear"],
+            "input_id": ev.data["input_id"],
+            "clutch_generation": ev.data.get("clutch_generation"),
+        })
+    return out
+
+
+def gear_trace_by_distance(engine: ShiftboxEngine) -> List[Dict[str, object]]:
+    """逐拍赛道位置 -> 实际啮合挡位（用于两条轨迹的同位置对照）。"""
+    return [{"tick": t.tick, "x_m": round(t.x_m, 3), "gear": t.gear,
+             "phase": t.phase} for t in engine.telemetry]
+
+
+def max_gear_divergence(engine_a: ShiftboxEngine,
+                        engine_b: ShiftboxEngine) -> Dict[str, object]:
+    """用同一条驾驶输入重跑两版引擎，找出实际啮合挡位差异最大的地点。
+
+    返回最大挡位差及其首个出现位置（刻度 / 赛道位置 / 两侧挡位）。
+    """
+    trace_a = gear_trace_by_distance(engine_a)
+    trace_b = gear_trace_by_distance(engine_b)
+    n = min(len(trace_a), len(trace_b))
+    worst = {"max_abs_diff": 0, "tick": None, "x_m": None,
+             "gear_a": None, "gear_b": None}
+    for i in range(n):
+        ta, tb = trace_a[i], trace_b[i]
+        diff = abs(int(ta["gear"]) - int(tb["gear"]))
+        if diff > worst["max_abs_diff"]:
+            worst = {"max_abs_diff": diff, "tick": ta["tick"],
+                     "x_m": ta["x_m"], "gear_a": ta["gear"],
+                     "gear_b": tb["gear"]}
+    return worst

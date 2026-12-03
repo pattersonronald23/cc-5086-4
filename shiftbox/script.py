@@ -62,21 +62,33 @@ class StepInput:
 
 
 class InputLog:
-    """全部离散输入的台账：id -> 事件，外加按步记录的脚本。"""
+    """全部离散输入的台账：id -> 事件，外加按步记录的脚本。
+
+    每个拨片边沿按 ``event_id`` 去重：首次登记记为新边沿，之后任何同 id
+    重发（暂停恢复重放、网络重送、同步抖动重复帧）都标记为 ``duplicate``，
+    使请求身份能区分“重送”与“下一次合法换挡”。
+    """
 
     def __init__(self) -> None:
         self.events_by_id: Dict[str, ShiftEvent] = {}
         self.sequence: int = 0
 
-    def register(self, event: ShiftEvent) -> ShiftEvent:
+    def register(self, event: ShiftEvent) -> tuple[ShiftEvent, bool]:
+        """登记一个拨片边沿，返回 (台账事件, 是否为重发)。
+
+        ``duplicate=True`` 表示该 ``event_id`` 此前已登记并被消费过，
+        调用方必须把它当作重送处理，不能再开新的换挡请求。
+        """
         if not event.event_id:
             self.sequence += 1
             event.event_id = f"inp-{self.sequence:05d}"
-        if event.event_id in self.events_by_id:
-            # 重复 id 直接返回已登记事件，保证保存/恢复后绑定不串号
-            return self.events_by_id[event.event_id]
+        existing = self.events_by_id.get(event.event_id)
+        if existing is not None:
+            # 重发同一边沿：返回已登记事件并显式标记，保证保存/恢复后不串号、
+            # 也不会把重放帧误当成下一次合法换挡。
+            return existing, True
         self.events_by_id[event.event_id] = event
-        return event
+        return event, False
 
     def get(self, event_id: Optional[str]) -> Optional[ShiftEvent]:
         if event_id is None:
