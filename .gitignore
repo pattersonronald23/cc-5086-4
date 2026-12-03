@@ -23,3 +23,7 @@ __pycache__/
 *.log
 .env
 .env.*
+
+# 运行时存档槽（由图形界面/CLI 生成）
+saves/*.json
+saves/*.tmp

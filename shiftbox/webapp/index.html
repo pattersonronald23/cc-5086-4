@@ -1,0 +1,130 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>顺序换挡 · 连续三挡短直道</title>
+  <link rel="stylesheet" href="/styles.css">
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-mark">3</div>
+      <div class="brand-text">
+        <h1>顺序换挡项目 · 连续三挡的短直道</h1>
+        <p class="sub">固定步长 1/60 s ｜ 总齿比 10.5 / 7.0 / 4.9 ｜ 轮径 0.60 m ｜ 红线 7000 rpm</p>
+      </div>
+    </div>
+    <div class="top-actions">
+      <input id="save-name" class="save-name" value="quicksave" maxlength="40" aria-label="存档名称">
+      <button id="btn-save" class="btn">保存局面</button>
+      <select id="save-slot-select" class="slot-select" aria-label="已有存档"></select>
+      <button id="btn-load-slot" class="btn">载入存档</button>
+    </div>
+  </header>
+
+  <main class="layout">
+    <section class="card stage-card">
+      <div class="stage-head">
+        <div class="scenario-title" id="scenario-title">连续三挡的短直道</div>
+        <div class="stage-meta">
+          <span id="hud-tick">tick 0</span>
+          <span id="hud-time">0.00 s</span>
+          <span id="hud-distance">0.0 / 120 m</span>
+          <span id="hud-finish" class="finish-tag hidden">已到终点</span>
+        </div>
+      </div>
+      <canvas id="track-canvas" aria-label="短直道与车辆位置"></canvas>
+      <div class="hud-row">
+        <div class="hud-block hud-speed">
+          <div class="big-number"><span id="hud-speed">0.0</span><small>km/h</small></div>
+          <div class="muted">车速</div>
+        </div>
+        <div class="hud-block hud-gear">
+          <div id="hud-gear" class="gear-badge g1">1</div>
+          <div class="muted">实际啮合挡位</div>
+        </div>
+        <div class="hud-block hud-clutch">
+          <span id="hud-phase" class="phase-badge engaged">离合接合</span>
+          <div id="hud-clutch-detail" class="muted">传动锁定 · 有牵引</div>
+        </div>
+        <div class="hud-block hud-rpm">
+          <div class="rpm-readout"><span id="hud-rpm">900</span><small>rpm</small><span class="rpm-redline-label">红线 <span id="hud-redline">7000</span></span></div>
+          <div class="rpm-track">
+            <div id="rpm-fill" class="rpm-fill" style="width:12.9%"></div>
+            <div class="rpm-redzone" style="left:92.3%"></div>
+          </div>
+          <div class="rpm-ticks"><span>900</span><span>3500</span><span>7000</span></div>
+        </div>
+      </div>
+    </section>
+
+    <aside class="card side-card">
+      <section class="panel">
+        <h2>驾驶操作</h2>
+        <div class="paddle-row">
+          <button id="btn-down" class="paddle paddle-down" type="button">
+            <span class="paddle-name">降挡拨片</span><kbd>↓ / D</kbd>
+          </button>
+          <button id="btn-up" class="paddle paddle-up" type="button">
+            <span class="paddle-name">升挡拨片</span><kbd>↑ / U</kbd>
+          </button>
+        </div>
+        <button id="btn-throttle" class="throttle-btn" type="button">按住油门（<kbd>W</kbd>）</button>
+        <div class="transport-row">
+          <button id="btn-pause" class="btn primary" type="button">暂停（空格）</button>
+          <button id="btn-step" class="btn" type="button">单步（N）</button>
+          <button id="btn-reset" class="btn" type="button">重置（R）</button>
+        </div>
+        <div class="script-row">
+          <select id="script-select" class="script-select" aria-label="练习脚本">
+            <option value="canonical">标准练习：干净三升挡</option>
+            <option value="lift_burst">同一步松油 + 连点三升</option>
+            <option value="double_tap">边界：断扭中连按两次</option>
+            <option value="locked_rpm_20">锁速 20 m/s 回推转速</option>
+            <option value="locked_rpm_15">锁速 15 m/s 回推转速</option>
+            <option value="protection_22">离合保护：22 m/s 降一挡撤销</option>
+          </select>
+          <button id="btn-play-script" class="btn accent" type="button">播放脚本</button>
+        </div>
+        <p class="hint">打开即载入三挡短直道，仿真自动运行；按住油门并点按拨片即可起步换挡。暂停后可用“单步”核查局面，继续后结算剩余输入。</p>
+      </section>
+
+      <section class="panel">
+        <h2>请求队列与输入绑定</h2>
+        <ul class="ledger">
+          <li><span>活动换挡</span><b id="led-active">无</b></li>
+          <li><span>排队请求（分离期保存一个）</span><b id="led-queued">无</b></li>
+          <li><span>窗口内合并点按</span><b id="led-coalesced">0 次</b></li>
+          <li><span>离合倒计时</span><b id="led-timer">—</b></li>
+          <li class="bind-row"><span>当前挡位绑定输入</span><b id="led-bound">起步一挡（无换挡输入）</b></li>
+        </ul>
+      </section>
+
+      <section class="panel">
+        <h2>车轮牵引脉冲（最近）</h2>
+        <div id="pulse-list" class="pulse-list"><div class="empty">尚无啮合脉冲</div></div>
+      </section>
+    </aside>
+
+    <section class="card log-card">
+      <div class="panel-head">
+        <h2>事件与换挡日志</h2>
+        <div id="toast" class="toast" role="status"></div>
+      </div>
+      <div id="event-log" class="event-log"></div>
+    </section>
+
+    <section class="card expected-card">
+      <h2>练习场景推导期望值（回归锚点）</h2>
+      <div id="expected-table" class="expected-table"><div class="muted">加载中…</div></div>
+    </section>
+  </main>
+
+  <footer class="foot">
+    shiftbox 顺序换挡项目 ｜ 核心：纯 Python 确定性固定步长仿真 ｜ 回归：<code>python3 -m unittest discover -s tests</code> ｜ 自检：<code>python3 -m shiftbox.cli verify</code>
+  </footer>
+
+  <script src="/app.js"></script>
+</body>
+</html>
